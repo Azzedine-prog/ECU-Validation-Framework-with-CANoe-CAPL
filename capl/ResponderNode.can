@@ -1,0 +1,163 @@
+/*
+ * ResponderNode.can
+ * CAPL script that simulates an ECU responding to UDS services. The logic covers
+ * common diagnostic services including 0x10, 0x22, 0x2E, 0x31, and 0x3E.
+ */
+
+variables
+{
+  msTimer keepAliveTimer;           // Timer for periodic tester present responses
+  byte diagnosticSession = 0x01;    // Default session state
+  word routineStatus = 0x0000;      // Routine control state machine
+  dword periodicCounter = 0;        // Simple counter for periodic message simulation
+}
+
+on start
+{
+  output("ResponderNode: Ready to serve diagnostic requests");
+  setTimer(keepAliveTimer, 2000);
+}
+
+on timer keepAliveTimer
+{
+  // Send a periodic heartbeat to demonstrate timers in CAPL
+  periodicCounter++;
+  output("ResponderNode: Heartbeat %d", periodicCounter);
+  setTimer(keepAliveTimer, 2000);
+}
+
+on message TesterDiagReq msg
+{
+  message ResponderDiagRsp rsp;
+  byte sid = msg.ServiceId;
+  byte sub = msg.SubFunction;
+
+  rsp.ServiceId = sid + 0x40; // positive response SID
+  rsp.ResponseCode = 0x00;    // NRC only used for negative cases
+  rsp.DataByte1 = 0x00;
+  rsp.DataByte2 = 0x00;
+  rsp.DataByte3 = 0x00;
+  rsp.DataByte4 = 0x00;
+  rsp.DataByte5 = 0x00;
+  rsp.DataByte6 = 0x00;
+
+  switch (sid)
+  {
+    case 0x10: // Diagnostic Session Control
+      diagnosticSession = sub;
+      rsp.DataByte1 = diagnosticSession;
+      output("ResponderNode: Switched to session 0x%X", diagnosticSession);
+      break;
+
+    case 0x22: // Read Data By Identifier
+      handleReadDataByIdentifier(msg, rsp);
+      break;
+
+    case 0x2E: // Write Data By Identifier
+      handleWriteDataByIdentifier(msg, rsp);
+      break;
+
+    case 0x31: // Routine Control
+      handleRoutineControl(msg, rsp);
+      break;
+
+    case 0x3E: // Tester Present
+      output("ResponderNode: Tester present received");
+      rsp.DataByte1 = 0x00;
+      break;
+
+    default:
+      // Negative response for unsupported service
+      rsp.ServiceId = 0x7F;
+      rsp.ResponseCode = 0x11; // Service not supported
+      output("ResponderNode: Unsupported service 0x%X", sid);
+      break;
+  }
+
+  outputChannel(1, rsp);
+}
+
+void handleReadDataByIdentifier(message TesterDiagReq req, message ResponderDiagRsp rsp)
+{
+  word did = (word)req.SubFunction << 8 | req.DataByte1;
+  switch (did)
+  {
+    case 0xF190: // VIN example DID
+      rsp.DataByte1 = 'V';
+      rsp.DataByte2 = 'I';
+      rsp.DataByte3 = 'N';
+      rsp.DataByte4 = 0x01;
+      rsp.DataByte5 = 0x02;
+      rsp.DataByte6 = 0x03;
+      output("ResponderNode: Provided VIN for DID 0x%X", did);
+      break;
+
+    case 0xF123: // ECU serial number example DID
+      rsp.DataByte1 = 0x12;
+      rsp.DataByte2 = 0x34;
+      rsp.DataByte3 = 0x56;
+      rsp.DataByte4 = 0x78;
+      rsp.DataByte5 = 0x9A;
+      rsp.DataByte6 = 0xBC;
+      output("ResponderNode: Provided serial number for DID 0x%X", did);
+      break;
+
+    default:
+      rsp.ServiceId = 0x7F;
+      rsp.ResponseCode = 0x31; // Request out of range
+      output("ResponderNode: DID 0x%X out of range", did);
+      break;
+  }
+}
+
+void handleWriteDataByIdentifier(message TesterDiagReq req, message ResponderDiagRsp rsp)
+{
+  word did = (word)req.SubFunction << 8 | req.DataByte1;
+  if (did == 0xF200)
+  {
+    diagnosticSession = req.DataByte2; // Store a configuration parameter
+    output("ResponderNode: Configured session default to 0x%X", diagnosticSession);
+    rsp.DataByte1 = diagnosticSession;
+  }
+  else
+  {
+    rsp.ServiceId = 0x7F;
+    rsp.ResponseCode = 0x31;
+    output("ResponderNode: Write DID 0x%X rejected", did);
+  }
+}
+
+void handleRoutineControl(message TesterDiagReq req, message ResponderDiagRsp rsp)
+{
+  byte routineControlType = req.SubFunction;
+  word routineId = (word)req.DataByte1 << 8 | req.DataByte2;
+
+  switch (routineId)
+  {
+    case 0x0203: // Example routine: self-test
+      if (routineControlType == 0x01) // start
+      {
+        routineStatus = 0x1234;
+        output("ResponderNode: Routine 0x%X started", routineId);
+        rsp.DataByte1 = 0x01; // status running
+      }
+      else if (routineControlType == 0x03) // results
+      {
+        rsp.DataByte1 = hiword(routineStatus);
+        rsp.DataByte2 = loword(routineStatus);
+        output("ResponderNode: Routine 0x%X result provided", routineId);
+      }
+      else
+      {
+        rsp.ServiceId = 0x7F;
+        rsp.ResponseCode = 0x12; // Sub-function not supported
+      }
+      break;
+
+    default:
+      rsp.ServiceId = 0x7F;
+      rsp.ResponseCode = 0x31;
+      output("ResponderNode: Routine 0x%X not supported", routineId);
+      break;
+  }
+}
