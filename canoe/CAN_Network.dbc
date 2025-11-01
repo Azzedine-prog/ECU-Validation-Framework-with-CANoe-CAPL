@@ -1,0 +1,69 @@
+VERSION "ECU Validation Framework"
+
+NS_ : 
+    NS_DESC_
+    CM_
+    BA_DEF_
+    BA_
+    VAL_
+    CAT_DEF_
+    CAT_
+    FILTER
+    BA_DEF_DEF_
+    EV_DATA_
+    ENVVAR_DATA_
+    SGTYPE_
+    SGTYPE_VAL_
+    BA_DEF_SGTYPE_
+    BA_SGTYPE_
+    SIG_TYPE_REF_
+    VAL_TABLE_
+    SIG_GROUP_
+    SIGTYPE_VALTYPE_
+    SIGTYPE_VALTYPE_LIST_
+    BO_TX_BU_
+    BA_DEF_REL_
+    BA_REL_
+    BA_DEF_DEF_REL_
+    BU_SG_REL_
+    BU_EV_REL_
+    BU_BO_REL_
+    SG_MUL_VAL_
+
+BS_:
+
+BU_: TesterECU ResponderECU
+
+BO_ 1000 TesterDiagReq: 8 TesterECU
+ SG_ ServiceId : 7|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ SubFunction : 15|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte1 : 23|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte2 : 31|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte3 : 39|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte4 : 47|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte5 : 55|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte6 : 63|8@1+ (1,0) [0|255] "" Vector__XXX
+
+BO_ 1001 ResponderDiagRsp: 8 ResponderECU
+ SG_ ServiceId : 7|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ ResponseCode : 15|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte1 : 23|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte2 : 31|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte3 : 39|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte4 : 47|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte5 : 55|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ DataByte6 : 63|8@1+ (1,0) [0|255] "" Vector__XXX
+
+CM_ BU_ TesterECU "Simulated UDS tester sending diagnostic requests";
+CM_ BU_ ResponderECU "Simulated ECU responding to UDS services";
+CM_ BO_ 1000 "UDS request frame";
+CM_ BO_ 1001 "UDS response frame";
+
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 65535;
+BA_DEF_ BO_  "GenMsgSendType" ENUM  "cyclic","onWrite";
+
+BA_ "GenMsgCycleTime" BO_ 1000 10;
+BA_ "GenMsgCycleTime" BO_ 1001 10;
+BA_ "GenMsgSendType" BO_ 1000 "onWrite";
+BA_ "GenMsgSendType" BO_ 1001 "onWrite";
+

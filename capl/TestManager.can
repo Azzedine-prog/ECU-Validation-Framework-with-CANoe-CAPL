@@ -1,0 +1,304 @@
+/*
+ * TestManager.can
+ * CAPL module providing reusable utilities for test case definition, execution
+ * control, response validation, and logging. The design mirrors ASPICE concepts
+ * by keeping test data, execution, and evaluation separated and traceable.
+ */
+
+includes
+{
+}
+
+// -----------------------------------------------------------------------------
+// Test case model definitions
+// -----------------------------------------------------------------------------
+
+typedef struct
+{
+  char name[64];          // Human readable identifier
+  byte serviceId;         // UDS service ID
+  byte subFunction;       // UDS sub-function or high byte of DID
+  byte payload[6];        // Remaining payload bytes
+  byte expected[8];       // Expected response payload (SID + NRC + 6 data bytes)
+  long timeoutMs;         // Maximum allowed response time
+  long postDelayMs;       // Delay before next test starts
+} TestCaseDefinition;
+
+const int MAX_TESTS = 8;
+TestCaseDefinition testCases[MAX_TESTS];
+int activeTests = 0;
+char testCaseFilter[64];
+
+int shouldActivate(char name[64]);
+
+// Logging infrastructure
+msTimer watchdogTimer;
+dword logFileHandle = 0;
+char logFilePath[256];
+int watchdogTimeoutMs = 5000;
+
+// Runtime metrics
+int passCounter = 0;
+int failCounter = 0;
+int errorCounter = 0;
+
+// -----------------------------------------------------------------------------
+// Initialization
+// -----------------------------------------------------------------------------
+
+on start
+{
+  output("TestManager: Initializing test campaign");
+  setupLogFile();
+  getValueEnvironment("EV.TestCaseFilter", testCaseFilter);
+  loadDefaultTestCases();
+  setTimer(watchdogTimer, watchdogTimeoutMs);
+}
+
+// -----------------------------------------------------------------------------
+// Public helper API used by TesterNode
+// -----------------------------------------------------------------------------
+
+TestCaseDefinition TestManager_getDefinition(int index)
+{
+  return testCases[index];
+}
+
+int TestManager_getFirstActiveTest()
+{
+  return (activeTests > 0) ? 0 : -1;
+}
+
+int TestManager_getNextActiveTest(int current)
+{
+  int next = current + 1;
+  return (next < activeTests) ? next : -1;
+}
+
+void TestManager_notifyRequestSent(int index)
+{
+  TestCaseDefinition tc = testCases[index];
+  output("TestManager: Request for %s sent, waiting for response", tc.name);
+  setTimer(watchdogTimer, tc.timeoutMs);
+}
+
+void TestManager_handleResponse(int index, message ResponderDiagRsp rsp)
+{
+  TestCaseDefinition tc = testCases[index];
+  cancelTimer(watchdogTimer);
+
+  if (validateResponse(tc, rsp))
+  {
+    passCounter++;
+    writeLog("PASS", tc, rsp);
+  }
+  else
+  {
+    failCounter++;
+    writeLog("FAIL", tc, rsp);
+  }
+}
+
+void TestManager_notifyCompletion()
+{
+  output("TestManager: Campaign complete. Pass=%d Fail=%d Error=%d", passCounter, failCounter, errorCounter);
+  writeSummary();
+  if (logFileHandle != 0)
+  {
+    fclose(logFileHandle);
+    logFileHandle = 0;
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Watchdog to detect missing responses
+// -----------------------------------------------------------------------------
+
+on timer watchdogTimer
+{
+  errorCounter++;
+  output("TestManager: Watchdog expired waiting for response");
+  writeLogTimeout();
+  setTimer(watchdogTimer, watchdogTimeoutMs);
+}
+
+// -----------------------------------------------------------------------------
+// Internal helper functions
+// -----------------------------------------------------------------------------
+
+void setupLogFile()
+{
+  char dir[128];
+  getValueEnvironment("EV.LogDirectory", dir);
+  format(logFilePath, 256, "%s/validation_results.log", dir);
+  logFileHandle = fopen(logFilePath, "wt");
+  if (logFileHandle == 0)
+  {
+    output("TestManager: Failed to open log file %s", logFilePath);
+  }
+  else
+  {
+    fprint(logFileHandle, "Timestamp;TestName;ServiceId;Expected;Actual;Status\n");
+  }
+}
+
+void loadDefaultTestCases()
+{
+  activeTests = 0;
+
+  TestCaseDefinition defaults[MAX_TESTS];
+  memset(defaults, 0x00, sizeof(defaults));
+
+  strcpy(defaults[0].name, "TC01_SessionDefault");
+  defaults[0].serviceId = 0x10;
+  defaults[0].subFunction = 0x01;
+  memset(defaults[0].payload, 0x00, 6);
+  defaults[0].expected[0] = 0x50;
+  defaults[0].expected[1] = 0x00;
+  defaults[0].expected[2] = 0x01;
+  memset(defaults[0].expected + 3, 0x00, 5);
+  defaults[0].timeoutMs = 500;
+  defaults[0].postDelayMs = 300;
+
+  strcpy(defaults[1].name, "TC02_ReadVIN");
+  defaults[1].serviceId = 0x22;
+  defaults[1].subFunction = 0xF1;
+  defaults[1].payload[0] = 0x90;
+  memset(defaults[1].payload + 1, 0x00, 5);
+  defaults[1].expected[0] = 0x62;
+  defaults[1].expected[1] = 0x00;
+  defaults[1].expected[2] = 'V';
+  defaults[1].expected[3] = 'I';
+  defaults[1].expected[4] = 'N';
+  defaults[1].expected[5] = 0x01;
+  defaults[1].expected[6] = 0x02;
+  defaults[1].expected[7] = 0x03;
+  defaults[1].timeoutMs = 500;
+  defaults[1].postDelayMs = 300;
+
+  strcpy(defaults[2].name, "TC03_WriteConfig");
+  defaults[2].serviceId = 0x2E;
+  defaults[2].subFunction = 0xF2;
+  defaults[2].payload[0] = 0x00;
+  defaults[2].payload[1] = 0x02;
+  defaults[2].payload[2] = 0x00;
+  defaults[2].payload[3] = 0x00;
+  defaults[2].payload[4] = 0x00;
+  defaults[2].payload[5] = 0x00;
+  defaults[2].expected[0] = 0x6E;
+  defaults[2].expected[1] = 0x00;
+  defaults[2].expected[2] = 0xF2;
+  defaults[2].expected[3] = 0x00;
+  memset(defaults[2].expected + 4, 0x00, 4);
+  defaults[2].timeoutMs = 500;
+  defaults[2].postDelayMs = 300;
+
+  strcpy(defaults[3].name, "TC04_RoutineStart");
+  defaults[3].serviceId = 0x31;
+  defaults[3].subFunction = 0x01;
+  defaults[3].payload[0] = 0x02;
+  defaults[3].payload[1] = 0x03;
+  memset(defaults[3].payload + 2, 0x00, 4);
+  defaults[3].expected[0] = 0x71;
+  defaults[3].expected[1] = 0x00;
+  defaults[3].expected[2] = 0x01;
+  memset(defaults[3].expected + 3, 0x00, 5);
+  defaults[3].timeoutMs = 700;
+  defaults[3].postDelayMs = 300;
+
+  strcpy(defaults[4].name, "TC05_TesterPresent");
+  defaults[4].serviceId = 0x3E;
+  defaults[4].subFunction = 0x00;
+  memset(defaults[4].payload, 0x00, 6);
+  defaults[4].expected[0] = 0x7E;
+  defaults[4].expected[1] = 0x00;
+  memset(defaults[4].expected + 2, 0x00, 6);
+  defaults[4].timeoutMs = 300;
+  defaults[4].postDelayMs = 1000;
+
+  for (int i = 0; i < 5; i++)
+  {
+    if (shouldActivate(defaults[i].name))
+    {
+      testCases[activeTests] = defaults[i];
+      activeTests++;
+    }
+  }
+}
+
+int shouldActivate(char name[64])
+{
+  if (strlen(testCaseFilter) == 0 || strcmp(testCaseFilter, "ALL") == 0)
+  {
+    return 1;
+  }
+  return strstr(name, testCaseFilter) != 0;
+}
+
+int validateResponse(TestCaseDefinition tc, message ResponderDiagRsp rsp)
+{
+  byte actual[8];
+  actual[0] = rsp.ServiceId;
+  actual[1] = rsp.ResponseCode;
+  actual[2] = rsp.DataByte1;
+  actual[3] = rsp.DataByte2;
+  actual[4] = rsp.DataByte3;
+  actual[5] = rsp.DataByte4;
+  actual[6] = rsp.DataByte5;
+  actual[7] = rsp.DataByte6;
+
+  for (int i = 0; i < 8; i++)
+  {
+    if (tc.expected[i] != actual[i])
+    {
+      output("TestManager: Mismatch at index %d expected 0x%X actual 0x%X", i, tc.expected[i], actual[i]);
+      return 0;
+    }
+  }
+  return 1;
+}
+
+void writeLog(char status[5], TestCaseDefinition tc, message ResponderDiagRsp rsp)
+{
+  char timestamp[32];
+  buildTimestamp(timestamp);
+  char actual[64];
+  format(actual, 64, "0x%X 0x%X 0x%X 0x%X 0x%X 0x%X 0x%X 0x%X", rsp.ServiceId, rsp.ResponseCode, rsp.DataByte1, rsp.DataByte2, rsp.DataByte3, rsp.DataByte4, rsp.DataByte5, rsp.DataByte6);
+  char expected[64];
+  format(expected, 64, "0x%X 0x%X 0x%X 0x%X 0x%X 0x%X 0x%X 0x%X", tc.expected[0], tc.expected[1], tc.expected[2], tc.expected[3], tc.expected[4], tc.expected[5], tc.expected[6], tc.expected[7]);
+  if (logFileHandle != 0)
+  {
+    fprint(logFileHandle, "%s;%s;0x%X;%s;%s;%s\n", timestamp, tc.name, tc.serviceId, expected, actual, status);
+    fflush(logFileHandle);
+  }
+}
+
+void writeSummary()
+{
+  if (logFileHandle != 0)
+  {
+    fprint(logFileHandle, "SUMMARY;Pass=%d;Fail=%d;Error=%d\n", passCounter, failCounter, errorCounter);
+  }
+}
+
+void writeLogTimeout()
+{
+  if (logFileHandle != 0)
+  {
+    char timestamp[32];
+    buildTimestamp(timestamp);
+    fprint(logFileHandle, "%s;TIMEOUT;;;;FAIL\n", timestamp);
+  }
+}
+
+void buildTimestamp(char buffer[32])
+{
+  long ms = timeNow();
+  long seconds = ms / 1000;
+  long minutes = seconds / 60;
+  long hours = minutes / 60;
+  seconds = seconds % 60;
+  minutes = minutes % 60;
+  ms = ms % 1000;
+  format(buffer, 32, "%02d:%02d:%02d.%03d", hours, minutes, seconds, ms);
+}
